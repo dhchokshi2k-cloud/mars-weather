@@ -1,0 +1,26 @@
+name: Mars data pipeline
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [pipeline.py, .github/workflows/mars.yml]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy xarray "zarr>=3" huggingface_hub
+      - run: python pipeline.py
+      - if: always()
+        run: if [ -f out/scores.md ]; then cat out/scores.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mars-results
+          path: out/
