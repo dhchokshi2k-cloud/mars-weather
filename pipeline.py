@@ -29,7 +29,9 @@ def open_sources():
         return [xr.open_zarr(p, decode_times=False) for p in local.split(",")]
     from huggingface_hub import HfFileSystem
     fs = HfFileSystem()
-    stores = sorted(p for p in fs.ls(REPO, detail=False) if p.endswith(".zarr"))
+    # openmars_unified.zarr repeats these under prefixed names, so skip it
+    stores = sorted(p for p in fs.ls(REPO, detail=False)
+                    if p.endswith(".zarr") and "openmars_MY" in p)
     if not stores:
         sys.exit(f"No .zarr store at the top of {REPO}. Found: {fs.ls(REPO, detail=False)}")
     print("stores:", stores)
