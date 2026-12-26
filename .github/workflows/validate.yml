@@ -1,0 +1,31 @@
+name: Test against rover
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [validate.py, .github/workflows/validate.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: Get the data from the latest successful pipeline run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list --workflow mars.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          gh run download "$id" -n mars-results -D out
+      - run: python validate.py out
+      - run: cat validation.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validation-results
+          path: validation.md
