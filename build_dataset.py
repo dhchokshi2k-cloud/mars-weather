@@ -37,9 +37,11 @@ def sol_of_year(ls):
     return ((mean_anomaly(ls) - mean_anomaly(0.0)) / (2 * np.pi) % 1) * YEAR_SOLS
 
 
-def daily(my, ls, fields):
-    """Average all samples that fall on the same (year, sol)."""
-    sol = np.floor(sol_of_year(ls % 360)).astype(int)
+def daily(my, ls, fields, sol=None):
+    """Average all samples that fall on the same (year, sol).
+    Pass sol when the source has exact dates: a rounded Ls would merge neighbouring days."""
+    if sol is None:
+        sol = np.floor(sol_of_year(ls % 360)).astype(int)
     key = my.astype(int) * 1000 + sol
     days, inverse = np.unique(key, return_inverse=True)
     out = {"my": days // 1000, "sol": days % 1000,
@@ -166,7 +168,7 @@ def curiosity():
     """Curiosity REMS daily reports from NASA's public weather feed."""
     url = "https://mars.nasa.gov/rss/api/?feed=weather&category=msl&feedtype=json"
     req = urllib.request.Request(url, headers={"User-Agent": "mars-weather"})
-    my, ls, ps, ts = [], [], [], []
+    ls, ps, ts, when, dates = [], [], [], [], []
     for s in json.load(urllib.request.urlopen(req, timeout=120))["soles"]:
         try:
             season, date = float(s["ls"]), dt.date.fromisoformat(s["terrestrial_date"][:10])
@@ -179,12 +181,17 @@ def curiosity():
             except (KeyError, ValueError, TypeError):
                 return np.nan
             return v if lo <= v <= hi else np.nan
-        my.append(int(round((date - dt.date(1955, 4, 11)).days / 686.973 + 1 - season / 360)))
+        when.append((date - dt.date(1955, 4, 11)).days / 686.973)     # Mars years since MY 1 began
+        dates.append(date)
         ls.append(season)
         ps.append(num("pressure", 600, 1100))
         # midpoint of the day's ground low and high, not a true daily mean
         ts.append((num("min_gts_temp", -150, 50) + num("max_gts_temp", -100, 60)) / 2 + 273.15)
-    out = daily(np.array(my), np.array(ls), {"ps": np.array(ps, "float32"), "tsurf": np.array(ts, "float32")})
+    when = np.array(when)
+    out = daily(np.floor(when).astype(int) + 1, np.array(ls),
+                {"ps": np.array(ps, "float32"), "tsurf": np.array(ts, "float32")},
+                sol=np.floor((when % 1) * YEAR_SOLS).astype(int))
+    print("curiosity: feed covers", min(dates), "to", max(dates))
     out["lat"], out["lon"] = np.float32(-4.6), np.float32(137.4)
     return out
 
