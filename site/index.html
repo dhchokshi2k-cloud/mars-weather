@@ -1,0 +1,100 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mars temperature globe</title>
+<style>
+:root{color-scheme:dark;--bg:#060912;--line:#22304a;--fg:#dde7f5;--dim:#8595b0;--cyan:#53e0e8}
+body{margin:0;background:radial-gradient(800px 500px at 50% 15%,#16213c,transparent),var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:620px;margin:0 auto;padding:18px 16px 32px;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:26px}p{margin:0}.dim{color:var(--dim);font-size:13px}.mono{font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums}
+#globe{width:100%;aspect-ratio:1;touch-action:pan-y;cursor:grab;filter:drop-shadow(0 0 30px rgba(255,138,87,.22))}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.between{justify-content:space-between}
+button,select{font:14px ui-monospace,monospace;color:var(--fg);background:#0e1422;border:1px solid var(--line);border-radius:3px;padding:9px 14px}
+input[type=range]{width:100%;accent-color:var(--cyan)}#bar{height:10px;width:100%;border-radius:3px}
+#when{font-size:22px;color:var(--cyan)}#line{width:100%;height:120px}
+</style></head><body><main>
+<h1>Mars surface temperature</h1>
+<p class="dim">Reconstructed past weather, daily averages, one frame every 5 Mars days. This is history, not a forecast.</p>
+<p id="when" class="mono" role="status">Loading…</p>
+<canvas id="globe" width="440" height="440" tabindex="0" aria-label="Globe of Mars surface temperature. Drag or use arrow keys to rotate."></canvas>
+<canvas id="bar" width="256" height="1"></canvas>
+<div class="row between mono dim"><span>140 K</span><span>200 K</span><span>260 K</span></div>
+<input id="time" type="range" min="0" value="0" aria-label="Time">
+<div class="row"><button id="play">Pause</button><select id="src" aria-label="Data source"></select><select id="year" aria-label="Mars Year"></select>
+<select id="speed" aria-label="Speed"><option value="3">Slow</option><option value="8" selected>Normal</option><option value="24">Fast</option></select></div>
+<p id="read" class="mono">Tap the globe to read a place.</p>
+<canvas id="line"></canvas>
+<p class="dim">Line: temperature at your chosen place over the selected Mars Year. Ls is the season: 0° northern spring, 90° summer, 180° autumn, 270° winter (northern hemisphere).</p>
+</main><script>
+const $ = id => document.getElementById(id), D = Math.PI / 180, W = 440, R = W / 2 - 6, TILT = 20 * D;
+const g = $('globe').getContext('2d'), img = g.createImageData(W, W), pix = [];
+let meta, src, data, frame = 0, rot = -40, point = null, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches, drag = null, dirty = true;
+for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+  const X = (x - W / 2) / R, Y = (W / 2 - y) / R, q = 1 - X * X - Y * Y; if (q <= 0) continue;
+  const Z = Math.sqrt(q);
+  pix.push({ o: 4 * (y * W + x), la: Math.asin(Y * Math.cos(TILT) + Z * Math.sin(TILT)) / D, lo: Math.atan2(X, Z * Math.cos(TILT) - Y * Math.sin(TILT)) / D, sh: 0.45 + 0.55 * Math.max(0, -0.35 * X + 0.3 * Y + 0.89 * Z) });
+}
+const stops = [[20,24,92],[44,110,200],[92,200,214],[240,214,120],[232,110,50],[150,20,30]], lut = new Uint8ClampedArray(1024);
+for (let i = 0; i < 256; i++) { const x = i / 255 * 5, k = Math.min(4, Math.floor(x)), f = x - k; for (let c = 0; c < 3; c++) lut[4 * i + c] = stops[k][c] * (1 - f) + stops[k + 1][c] * f; lut[4 * i + 3] = 255; }
+$('bar').getContext('2d').putImageData(new ImageData(lut, 256, 1), 0, 0);
+const cell = (f, i, j) => data[(f * 36 + i) * 72 + j];
+// smooth in space (bilinear) and in time (blend neighbouring frames); 0 means no data
+function value(f, la, lo) {
+  const a = Math.floor(f), b = Math.min(a + 1, src.my.length - 1), t = f - a;
+  const y = Math.max(0, Math.min(35, (la + 87.5) / 5)), x = ((lo + 180) / 5 % 72 + 72) % 72, i = Math.floor(y), j = Math.floor(x), fy = y - i, fx = x - j, i2 = Math.min(35, i + 1), j2 = (j + 1) % 72;
+  let sum = 0, weight = 0;
+  for (const [fr, wt] of [[a, 1 - t], [b, t]]) for (const [r, wr] of [[i, 1 - fy], [i2, fy]]) for (const [c, wc] of [[j, 1 - fx], [j2, fx]]) { const v = cell(fr, r, c), w = wt * wr * wc; if (v) { sum += v * w; weight += w; } }
+  return weight > 0.25 ? sum / weight : 0;
+}
+const kelvin = v => meta.low + (v - 1) / 254 * (meta.high - meta.low);
+const PLACES = [['Olympus', 18, -134], ['Hellas', -42, 70], ['Curiosity', -5, 137]];
+function project(la, lo) { const p = la * D, l = (lo - rot) * D; return { x: W / 2 + R * Math.cos(p) * Math.sin(l), y: W / 2 - R * (Math.sin(p) * Math.cos(TILT) - Math.cos(p) * Math.cos(l) * Math.sin(TILT)), front: Math.sin(p) * Math.sin(TILT) + Math.cos(p) * Math.cos(l) * Math.cos(TILT) > 0.15 }; }
+function draw() {
+  const d = img.data;
+  for (const q of pix) {
+    const v = value(frame, q.la, q.lo + rot), k = 4 * Math.round(Math.max(0, v - 1) * 255 / 254);
+    d[q.o] = v ? lut[k] * q.sh : 45; d[q.o + 1] = v ? lut[k + 1] * q.sh : 48; d[q.o + 2] = v ? lut[k + 2] * q.sh : 56; d[q.o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0); g.font = '12px ui-monospace,monospace'; g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = 1.5;
+  for (const [n, la, lo] of PLACES) { const p = project(la, lo); if (p.front) { g.fillRect(p.x - 2, p.y - 2, 4, 4); g.fillText(n, p.x + 6, p.y + 4); } }
+  if (point) { const p = project(...point); if (p.front) { g.strokeStyle = '#53e0e8'; g.lineWidth = 2.5; g.beginPath(); g.arc(p.x, p.y, 8, 0, 7); g.stroke(); } }
+  const n = Math.round(frame); $('when').textContent = 'Mars Year ' + src.my[n] + '  ·  Ls ' + src.ls[n].toFixed(0) + '°';
+  $('time').value = n; $('year').value = src.my[n];
+  if (point) { const v = value(frame, ...point); $('read').textContent = Math.abs(point[0]).toFixed(0) + '°' + (point[0] < 0 ? 'S' : 'N') + ', ' + Math.abs(point[1]).toFixed(0) + '°' + (point[1] < 0 ? 'W' : 'E') + ': ' + (v ? kelvin(v).toFixed(0) + ' K (' + (kelvin(v) - 273.15).toFixed(0) + ' °C)' : 'no data'); }
+  chart();
+}
+function chart() {
+  const c = $('line'), dpr = devicePixelRatio || 1, w = c.clientWidth, h = 120; c.width = w * dpr; c.height = h * dpr; if (!point) return;
+  const x = c.getContext('2d'); x.scale(dpr, dpr); const year = src.my[Math.round(frame)], pts = [];
+  src.my.forEach((y, i) => { if (y === year) { const v = value(i, ...point); if (v) pts.push([src.ls[i], kelvin(v), i]); } });
+  if (!pts.length) return;
+  const lo = Math.min(...pts.map(p => p[1])) - 3, hi = Math.max(...pts.map(p => p[1])) + 3, X = l => 36 + l / 360 * (w - 44), Y = t => h - 18 - (t - lo) / (hi - lo) * (h - 26);
+  x.font = '11px ui-monospace,monospace'; x.fillStyle = '#8595b0'; x.fillText(hi.toFixed(0), 2, Y(hi) + 8); x.fillText(lo.toFixed(0), 2, Y(lo)); for (const l of [0, 90, 180, 270]) x.fillText('Ls ' + l, X(l), h - 4);
+  x.strokeStyle = '#ff8a57'; x.lineWidth = 2; x.beginPath(); pts.forEach((p, i) => i && Math.abs(p[0] - pts[i - 1][0]) < 30 ? x.lineTo(X(p[0]), Y(p[1])) : x.moveTo(X(p[0]), Y(p[1]))); x.stroke();
+  const n = Math.round(frame), v = value(n, ...point); if (v) { x.fillStyle = '#53e0e8'; x.beginPath(); x.arc(X(src.ls[n]), Y(kelvin(v)), 4, 0, 7); x.fill(); }
+}
+async function load(id) {
+  const next = meta.sources.find(s => s.id === id), r = await fetch('data/' + id + '.bin'); if (!r.ok) throw new Error(r.status);
+  data = new Uint8Array(await r.arrayBuffer()); src = next; frame = 0; $('time').max = src.my.length - 1;
+  $('year').innerHTML = [...new Set(src.my)].map(y => '<option value="' + y + '">MY ' + y + '</option>').join(''); dirty = true;
+}
+let last = 0;
+function tick(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (src) { if (playing && !drag) { frame = (frame + dt * +$('speed').value) % (src.my.length - 1); dirty = true; } if (dirty) { draw(); dirty = false; } }
+  requestAnimationFrame(tick);
+}
+const gc = $('globe'), label = () => $('play').textContent = playing ? 'Pause' : 'Play';
+$('play').onclick = () => { playing = !playing; label(); };
+$('time').oninput = e => { frame = +e.target.value; playing = false; label(); dirty = true; };
+$('year').onchange = e => { frame = src.my.indexOf(+e.target.value); dirty = true; };
+$('src').onchange = e => load(e.target.value).catch(fail);
+gc.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY, rot, moved: false }; try { gc.setPointerCapture(e.pointerId); } catch (_) {} };
+gc.onpointermove = e => { if (!drag) return; const dx = e.clientX - drag.x; if (Math.abs(dx) > 6) drag.moved = true; if (drag.moved) { rot = drag.rot - dx * 0.4; dirty = true; } };
+gc.onpointercancel = () => drag = null;
+gc.onpointerup = e => {
+  const d = drag; drag = null; if (!d || d.moved) return; const b = gc.getBoundingClientRect(), x = Math.floor((e.clientX - b.left) / b.width * W), y = Math.floor((e.clientY - b.top) / b.height * W);
+  const q = pix.find(p => p.o === 4 * (y * W + x)); if (q) { point = [q.la, ((q.lo + rot + 540) % 360) - 180]; dirty = true; }
+};
+gc.onkeydown = e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); rot += e.key === 'ArrowLeft' ? -10 : 10; dirty = true; } };
+const fail = () => $('when').textContent = 'Could not load the data. Reload the page.';
+fetch('data/index.json').then(r => r.json()).then(j => { meta = j; $('src').innerHTML = j.sources.map(s => '<option value="' + s.id + '">' + s.label + '</option>').join(''); label(); return load(j.sources[0].id); }).then(() => requestAnimationFrame(tick)).catch(fail);
+</script></body></html>

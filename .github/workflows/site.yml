@@ -1,0 +1,36 @@
+name: Build globe page
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [make_site.py, "site/**", .github/workflows/site.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: Get temperature data from the newest dataset build that has it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for src in openmars macda; do
+            for id in $(gh run list --workflow dataset.yml --status completed --limit 8 --json databaseId --jq '.[].databaseId'); do
+              gh run download "$id" -n "data-$src" -D dataset && break
+            done
+          done
+      - run: python make_site.py dataset
+      - name: Save the page to the repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs
+          git diff --cached --quiet || git commit -m "Update globe page"
+          git push
