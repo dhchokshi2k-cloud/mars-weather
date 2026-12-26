@@ -1,0 +1,24 @@
+name: Dust storm warnings
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [storms.py, .github/workflows/storms.yml]
+permissions:
+  contents: read
+jobs:
+  storms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy scikit-learn xarray netcdf4
+      - run: python storms.py
+      - run: cat storms.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: storm-results
+          path: storms.md
