@@ -1,0 +1,45 @@
+name: Build dataset
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [build_dataset.py, .github/workflows/dataset.yml, "manual/**"]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false        # one source failing never stops the others
+      matrix:
+        source: [openmars, emars, macda, dustmaps, curiosity, manual]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy xarray netcdf4 "zarr>=3" huggingface_hub
+      - run: python build_dataset.py ${{ matrix.source }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-${{ matrix.source }}
+          path: dataset/
+          if-no-files-found: ignore
+  report:
+    needs: source
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: data-*
+          path: dataset
+          merge-multiple: true
+      - run: python build_dataset.py report
+      - run: cat coverage.md >> "$GITHUB_STEP_SUMMARY"
