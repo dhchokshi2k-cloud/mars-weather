@@ -62,11 +62,24 @@ def regrid(a, lat, lon):
 
 
 def find(ds, names):
-    lower = {str(n).lower(): n for n in ds.variables}
+    lower = {str(n).lower().removeprefix("anal_mean_"): n for n in ds.variables}
     return next((lower[n] for n in names if n in lower), None)
 
 
 NAMES = {"ps": ["ps", "psurf"], "tsurf": ["tsurf"], "dust": ["dustcol", "coldust", "cdod", "cdodtot", "cdod610"]}
+
+
+def count_years(ls, first=24):
+    """Mars Year from the season angle alone. A new year counts only after the second half
+    of the old one has been seen, so jitter around Ls 0 is not counted twice."""
+    my, year, armed = np.empty(len(ls), int), first, False
+    for i, l in enumerate(ls):
+        if 150 < l < 300:
+            armed = True
+        elif armed and l < 60:
+            year, armed = year + 1, False
+        my[i] = year
+    return my
 
 
 def convert_gridded(ds, label):
@@ -79,9 +92,8 @@ def convert_gridded(ds, label):
     if my_name:
         my = np.broadcast_to(np.ravel(ds[my_name].values), ls.shape).astype(int)
     else:
-        first = 24                      # assumption: these archives start in MY 24
-        my = first + np.concatenate([[0], np.cumsum(np.diff(ls) < -180)])
-        print(f"{label}: no Mars Year variable, counted from MY {first} by season wrap-around")
+        my = count_years(ls)            # assumption: these archives start in MY 24
+        print(f"{label}: no Mars Year variable, counted from MY 24 by season")
     fields = {}
     for name, options in NAMES.items():
         var = find(ds, options)
@@ -139,8 +151,11 @@ def dustmaps():
     parts = []
     for y in range(24, 37):
         name = f"griddedcdod_MY{y}_v2-{5 if y >= 34 else 1 if y == 33 else 0}.nc"
-        with urllib.request.urlopen(base + name, timeout=90) as r, open(name, "wb") as f:
-            f.write(r.read())
+        if os.path.exists(f"manual/{name}"):          # downloaded by hand if the site is unreachable
+            name = f"manual/{name}"
+        else:
+            with urllib.request.urlopen(base + name, timeout=90) as r, open(name, "wb") as f:
+                f.write(r.read())
         ds = xr.open_dataset(name, decode_times=False)
         ds = ds.assign(my=((), y))
         parts.append(convert_gridded(ds, name))
@@ -205,7 +220,8 @@ NOT_YET = [
 
 
 def report():
-    lines = ["# Dataset coverage", "", "| Source | Days | Mars Years | Variables | Shape |", "|---|---|---|---|---|"]
+    lines = ["# Dataset coverage", "", "| Source | Days | Mars Years | Latest (MY, Ls) | Variables | Shape |",
+             "|---|---|---|---|---|---|"]
     built = set()
     for f in sorted(glob.glob(f"{OUT}/**/*.npz", recursive=True)):
         d = np.load(f)
@@ -213,7 +229,10 @@ def report():
         built.add(name.split("_")[0])
         have = [v for v in ("ps", "tsurf", "dust") if v in d.files and np.isfinite(d[v]).any()]
         first = d[have[0]]
-        lines.append(f"| {name} | {len(d['my'])} | {d['my'].min()}-{d['my'].max()} | {', '.join(have)} | "
+        full = [int((d["my"] == y).sum()) for y in np.unique(d["my"])[1:-1]]
+        print(name, "days in each full year:", full)     # about 669 when complete
+        lines.append(f"| {name} | {len(d['my'])} | {d['my'].min()}-{d['my'].max()} | "
+                     f"{d['my'][-1]}, {d['ls'][-1]:.0f} | {', '.join(have)} | "
                      f"{'global grid' if first.ndim == 3 else 'one site'} |")
     lines += ["", "## Not in this build", ""]
     lines += [f"- **{s}**: failed or empty, see its job log" for s in SOURCES if s != "manual" and s not in built]
