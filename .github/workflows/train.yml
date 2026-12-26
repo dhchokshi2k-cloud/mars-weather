@@ -1,0 +1,31 @@
+name: Train network
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [train.py, .github/workflows/train.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy scikit-learn
+      - name: Get the data from the latest successful pipeline run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list --workflow mars.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          gh run download "$id" -n mars-results -D out
+      - run: python train.py out
+      - run: cat results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: training-results
+          path: results.md
