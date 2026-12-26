@@ -23,6 +23,7 @@ input[type=range]{width:100%;accent-color:var(--cyan)}#bar{height:10px;width:100
 <p id="read" class="mono">Tap the globe to read a place.</p>
 <canvas id="line"></canvas>
 <p class="dim">Line: temperature at your chosen place over the selected Mars Year. Ls is the season: 0° northern spring, 90° summer, 180° autumn, 270° winter (northern hemisphere).</p>
+<p class="dim">Data: OpenMARS (The Open University) and MACDA (University of Oxford and partners), via ARCO-Mars.</p>
 </main><script>
 const $ = id => document.getElementById(id), D = Math.PI / 180, W = 440, R = W / 2 - 6, TILT = 20 * D;
 const g = $('globe').getContext('2d'), img = g.createImageData(W, W), pix = [];
