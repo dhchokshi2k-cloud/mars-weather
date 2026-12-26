@@ -9,13 +9,13 @@ permissions:
 jobs:
   storms:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy scikit-learn xarray netcdf4
+      - run: pip install numpy scikit-learn xarray netcdf4 "zarr>=3" huggingface_hub
       - run: python storms.py
       - run: cat storms.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

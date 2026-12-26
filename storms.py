@@ -37,7 +37,9 @@ def read_year(y):
     path = os.path.join(os.environ.get("DUST_DIR", "dust"), filename(y))
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        urllib.request.urlretrieve(BASE + filename(y), path)
+        with urllib.request.urlopen(BASE + filename(y), timeout=60) as r, open(path + ".part", "wb") as f:
+            f.write(r.read())
+        os.replace(path + ".part", path)
     ds = xr.open_dataset(path, decode_times=False)
     if y == YEARS[0]:
         print(ds)
@@ -64,6 +66,45 @@ def read_year(y):
     return boxes, ds[ls].values.astype(float)[: len(a)]
 
 
+def read_openmars():
+    """Fallback: daily dust maps from the OpenMARS reanalysis (12 samples = 1 sol)."""
+    from huggingface_hub import HfFileSystem
+    fs = HfFileSystem()
+    repo = "datasets/ananyo01/ARCO-OpenMars"
+    stores = sorted(p for p in fs.ls(repo, detail=False) if p.endswith(".zarr") and "openmars_MY" in p)
+    boxes, ls, year = [], [], []
+    for p in stores:
+        ds = xr.open_zarr(fs.get_mapper(p), decode_times=False)
+        a = ds["dustcol"].transpose("time", "lat", "lon").values.astype("float32")
+        my, l = np.ravel(ds["MY"].values).astype(int), np.ravel(ds["Ls"].values).astype(float)
+        la, lo = ds["lat"].values, ds["lon"].values % 360
+        cells = np.full((len(a), 3, 6), np.nan, "float32")
+        for b, (s, n, _) in enumerate(BANDS):
+            for k in range(6):
+                cells[:, b, k] = np.nanmean(a[:, (la >= s) & (la < n)][:, :, (lo >= 60 * k) & (lo < 60 * (k + 1))], axis=(1, 2))
+        for y in np.unique(my):
+            i = np.flatnonzero(my == y)
+            for j in range(0, len(i) - 11, 12):
+                boxes.append(cells[i[j:j + 12]].mean(0))
+                ls.append(l[i[j + 6]])
+                year.append(y)
+        print("read", p, flush=True)
+    return np.array(boxes, float), np.array(ls), np.array(year)
+
+
+def load():
+    for attempt in (1, 2):
+        try:
+            parts = [read_year(y) for y in YEARS]
+            return (np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]),
+                    np.concatenate([np.full(len(p[0]), y) for y, p in zip(YEARS, parts)]),
+                    "Montabone gridded dust maps")
+        except (OSError, TimeoutError) as e:
+            print(f"dust map archive unreachable (try {attempt}): {e}", flush=True)
+    boxes, ls, year = read_openmars()
+    return boxes, ls, year, "OpenMARS reanalysis dust (the dust map archive did not respond)"
+
+
 def fill_forward(x, limit=5):
     """Carry the last seen value forward (past only)."""
     out, last, age = x.copy(), np.full(x.shape[1:], np.nan), np.zeros(x.shape[1:])
@@ -76,10 +117,7 @@ def fill_forward(x, limit=5):
 
 
 def main():
-    parts = [read_year(y) for y in YEARS]
-    boxes = np.concatenate([p[0] for p in parts])
-    ls = np.concatenate([p[1] for p in parts])
-    year = np.concatenate([np.full(len(p[0]), y) for y, p in zip(YEARS, parts)])
+    boxes, ls, year, source = load()
     filled = fill_forward(boxes)
     train_days, val_days, test_days = year <= 31, (year == 32) | (year == 33), year >= 34
     level = np.nanpercentile(boxes[train_days], 90)
@@ -105,7 +143,7 @@ def main():
     X = np.stack([features(b, k) for b in range(3) for k in range(6)], axis=1)     # sol, region, feature
     S = stormy.reshape(T, 18)
     seen = np.isfinite(filled).reshape(T, 18)
-    out = ["# Dust storm warnings, tested on Mars Years 34-36", "",
+    out = ["# Dust storm warnings, tested on Mars Years 34-36", "", f"Data: {source}.", "",
            f"A storm is a 40 x 60 degree region averaging above {level:.2f} dust optical depth "
            "(top 10% of region-sols in MY 24-31). A warning on a calm sol says one starts within the lead time.", ""]
     head = "| Lead (sols) | Method | Storm starts caught | Missed | Warnings that were false | Skill |"
