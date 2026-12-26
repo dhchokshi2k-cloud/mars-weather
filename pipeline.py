@@ -22,17 +22,18 @@ LEADS = [1, 3, 10, 30]
 PER_SOL = 12
 
 
-def open_source():
-    local = os.environ.get("MARS_STORE")          # for testing on a local store
+def open_sources():
+    """Every store in the dataset (it is split by Mars-year range)."""
+    local = os.environ.get("MARS_STORE")          # for testing on local stores
     if local:
-        return xr.open_zarr(local, decode_times=False)
+        return [xr.open_zarr(p, decode_times=False) for p in local.split(",")]
     from huggingface_hub import HfFileSystem
     fs = HfFileSystem()
-    stores = [p for p in fs.ls(REPO, detail=False) if p.endswith(".zarr")]
+    stores = sorted(p for p in fs.ls(REPO, detail=False) if p.endswith(".zarr"))
     if not stores:
         sys.exit(f"No .zarr store at the top of {REPO}. Found: {fs.ls(REPO, detail=False)}")
-    print("opening", stores[0])
-    return xr.open_zarr(fs.get_mapper(stores[0]), decode_times=False)
+    print("stores:", stores)
+    return [xr.open_zarr(fs.get_mapper(p), decode_times=False) for p in stores]
 
 
 def find(ds, *names):
@@ -57,14 +58,7 @@ def daily(year, ls, value):
     return rows
 
 
-def score(rows):
-    """Train on every year but the last complete one in the list, test on it."""
-    years = sorted({r[0] for r in rows})
-    if len(years) < 2:
-        return None
-    last = years[-1]
-    train = [r for r in rows if r[0] != last]
-    test = [r for r in rows if r[0] == last]
+def climatology(train):
     tot, num = np.zeros(72), np.zeros(72)
     for _, ls, _, v in train:
         k = int((ls % 360) // 5)
@@ -77,6 +71,27 @@ def score(rows):
         x = (ls % 360) / 5 - 0.5
         i = int(np.floor(x))
         return table[i % 72] * (1 - (x - i)) + table[(i + 1) % 72] * (x - i)
+    return clim
+
+
+def score(rows):
+    """Hold out one Mars year at a time, train on the others, pool the errors."""
+    years = sorted({r[0] for r in rows})
+    if len(years) < 2:
+        return None
+    errors = {h: [[], [], []] for h in LEADS}
+    for held in years:
+        for h, errs in fold(rows, held):
+            for bucket, e in zip(errors[h], errs):
+                bucket.extend(e)
+    rmse = lambda e: float(np.sqrt(np.mean(np.square(e))))
+    return years, [(h, *map(rmse, errors[h])) for h in LEADS if errors[h][0]]
+
+
+def fold(rows, held):
+    train = [r for r in rows if r[0] != held]
+    test = [r for r in rows if r[0] == held]
+    clim = climatology(train)
 
     def design(part, h):
         by = {(r[0], r[2]): r for r in part}
@@ -93,45 +108,59 @@ def score(rows):
                 ct.append(c)
         return tuple(map(np.array, (X, y, now, then, ct)))
 
-    out = []
-    rmse = lambda e: float(np.sqrt(np.mean(e ** 2)))
     for h in LEADS:
         X, y, *_ = design(train, h)
         Xt, _, now, then, ct = design(test, h)
         if len(y) == 0 or len(then) == 0:
             continue
         w = np.linalg.solve(X.T @ X + 1e-6 * np.eye(3), X.T @ y)
-        out.append((h, rmse(now - then), rmse(ct - then), rmse(ct + Xt @ w - then)))
-    return last, out
+        yield h, (now - then, ct - then, ct + Xt @ w - then)
+
+
+def extract(ds):
+    """Return {(site, var): (year, ls, value)} for one store.
+    Each field is downloaded once, then all sites are read from memory."""
+    lat, lon = find(ds, "lat", "latitude"), find(ds, "lon", "longitude")
+    year_name, ls_name = find(ds, "MY", "mars_year"), find(ds, "Ls", "solar_longitude")
+    east360 = float(ds[lon].max()) > 180
+    year, ls = np.ravel(ds[year_name].values), np.ravel(ds[ls_name].values)
+    out = {}
+    for name in VARS:
+        var = find(ds, name, {"ps": "psurf", "dustcol": "coldust"}.get(name, name))
+        field = ds[var].load()
+        for site, (la, lo) in SITES.items():
+            point = field.sel({lat: la, lon: lo % 360 if east360 else lo}, method="nearest")
+            out[site, name] = (year, ls, np.ravel(point.values).astype(float))
+    return out
 
 
 def main():
     os.makedirs("out", exist_ok=True)
-    ds = open_source()
-    open("out/dataset.txt", "w").write(str(ds))
-    print(ds)
-    lat, lon = find(ds, "lat", "latitude"), find(ds, "lon", "longitude")
-    year_name, ls_name = find(ds, "MY", "mars_year"), find(ds, "Ls", "solar_longitude")
-    east360 = float(ds[lon].max()) > 180
+    parts, described = [], []
+    for ds in open_sources():
+        described.append(str(ds))
+        print(ds)
+        parts.append(extract(ds))
+    open("out/dataset.txt", "w").write("\n\n".join(described))
+    parts.sort(key=lambda p: next(iter(p.values()))[0][0])     # oldest store first
     report = ["# Baseline scores on OpenMARS (daily means)", "",
-              "RMSE, lower is better. Tested on the last Mars year in the data, which may be partial.", ""]
-    for site, (la, lo) in SITES.items():
-        point = ds.sel({lat: la, lon: lo % 360 if east360 else lo}, method="nearest")
+              "RMSE, lower is better. Each Mars year is held out in turn and predicted from the others.", ""]
+    for site in SITES:
         for name in VARS:
-            var = find(ds, name, {"ps": "psurf", "dustcol": "coldust"}.get(name, name))
-            value, year, ls = xr.broadcast(point[var], point[year_name], point[ls_name])
-            rows = daily(np.ravel(year.values), np.ravel(ls.values), np.ravel(value.values).astype(float))
+            year, ls, value = (np.concatenate([p[site, name][i] for p in parts]) for i in range(3))
+            rows = daily(year, ls, value)
             with open(f"out/{site}_{name}.csv", "w") as f:
                 f.write("year,ls,sol,value\n")
                 f.writelines(f"{y},{l:.3f},{s},{v:.6g}\n" for y, l, s, v in rows)
             result = score(rows)
-            print(site, name, len(rows), "sols")
             if result:
-                last, table = result
-                report += [f"## {site}: {name} (test year MY{last}, {len(rows)} sols in total)", "",
+                years, table = result
+                report += [f"## {site}: {name} (MY {years[0]}-{years[-1]}, {len(rows)} sols)", "",
                            "| Sols ahead | Persistence | Climatology | Linear |", "|---|---|---|---|"]
                 report += [f"| {h} | {p:.3g} | {c:.3g} | {l:.3g} |" for h, p, c, l in table] + [""]
-    open("out/scores.md", "w").write("\n".join(report))
+    text = "\n".join(report)
+    open("out/scores.md", "w").write(text)
+    print(text)
 
 
 if __name__ == "__main__":
