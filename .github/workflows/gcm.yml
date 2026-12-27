@@ -1,0 +1,54 @@
+name: Mars physics model
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["model/**", ".github/workflows/gcm.yml", ".github/workflows/gcm-chunk.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: gcm
+  cancel-in-progress: true
+# Two Mars years (1338 sols) in six parts, each continuing from the one before.
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libopenmpi-dev libnetcdf-dev libnetcdff-dev csh tcsh
+      - run: bash model/build.sh "$RUNNER_TEMP/gcm"
+      - name: Pack what a run needs
+        run: |
+          cp model/mkrun.py "$RUNNER_TEMP/gcm/AM4/exec/"
+          cd "$RUNNER_TEMP/gcm/AM4"
+          tar -czf "$RUNNER_TEMP/model.tar.gz" bin/time_stamp.csh src/AmesGCM/data \
+            exec/mkrun.py exec/fms_mars_default_v3.2 exec/exec.gnu.mars3.2/FMS_MARS.x
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: ${{ runner.temp }}/model.tar.gz
+  part1:
+    needs: build
+    uses: ./.github/workflows/gcm-chunk.yml
+    with: { part: 1 }
+  part2:
+    needs: part1
+    uses: ./.github/workflows/gcm-chunk.yml
+    with: { part: 2 }
+  part3:
+    needs: part2
+    uses: ./.github/workflows/gcm-chunk.yml
+    with: { part: 3 }
+  part4:
+    needs: part3
+    uses: ./.github/workflows/gcm-chunk.yml
+    with: { part: 4 }
+  part5:
+    needs: part4
+    uses: ./.github/workflows/gcm-chunk.yml
+    with: { part: 5 }
+  part6:
+    needs: part5
+    uses: ./.github/workflows/gcm-chunk.yml
+    with: { part: 6 }

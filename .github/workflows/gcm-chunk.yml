@@ -1,0 +1,39 @@
+name: Mars model part
+on:
+  workflow_call:
+    inputs:
+      part: { type: number, required: true }
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev libnetcdf-dev libnetcdff-dev csh tcsh gettext-base
+      - run: pip install numpy netCDF4
+      - uses: actions/download-artifact@v4
+        with: { name: model, path: pkg }
+      - if: inputs.part > 1
+        id: prev
+        run: echo "n=$(( ${{ inputs.part }} - 1 ))" >> "$GITHUB_OUTPUT"
+      - if: inputs.part > 1
+        uses: actions/download-artifact@v4
+        with: { name: "state-${{ steps.prev.outputs.n }}", path: prev }
+      - name: Simulate 223 sols
+        run: |
+          mkdir am4 && tar -xzf pkg/model.tar.gz -C am4
+          export USER=runner PBS_JOBID=1.gh
+          RESTART=""
+          if [ -f prev/restart.tar ]; then RESTART="$PWD/prev/restart.tar"; fi
+          cd am4/exec
+          python3 mkrun.py 12 223 "$RUNNER_TEMP/run" $RESTART
+          ./run_local > run.log 2>&1 || { tail -40 run.log; tail -40 "$RUNNER_TEMP"/run/fms_mars_out.*; exit 1; }
+      - name: Check and pack results
+        run: |
+          mkdir out state
+          python3 model/extract.py "$RUNNER_TEMP/run" "out/part${{ inputs.part }}.npz"
+          cp "$RUNNER_TEMP"/run/restart/.restart.tar state/restart.tar 2>/dev/null || cp "$RUNNER_TEMP"/run/restart/*.restart.tar state/restart.tar
+      - uses: actions/upload-artifact@v4
+        with: { name: "out-${{ inputs.part }}", path: out/ }
+      - uses: actions/upload-artifact@v4
+        with: { name: "state-${{ inputs.part }}", path: state/ }
