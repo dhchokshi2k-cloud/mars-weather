@@ -1,0 +1,60 @@
+name: Mars storm experiments
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["experiments/**", ".github/workflows/storm.yml"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: storm
+  cancel-in-progress: true
+env:
+  BASE_RUN: "52162159523"   # the two-year run that supplies the built model and the starting state
+  SOLS: "300"
+jobs:
+  wait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Wait for the starting state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 290); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN/artifacts?per_page=50" --jq '[.artifacts[] | select(.name=="state-4")] | length')
+            if [ "$n" = "1" ]; then exit 0; fi
+            sleep 60
+          done
+          echo "state-4 never appeared"; exit 1
+  run:
+    needs: wait
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [control, my34, free]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev libnetcdf-dev libnetcdff-dev csh tcsh gettext-base
+      - run: pip install numpy netCDF4
+      - uses: actions/download-artifact@v4
+        with: { name: model, path: pkg, run-id: "${{ env.BASE_RUN }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: state-4, path: prev, run-id: "${{ env.BASE_RUN }}", github-token: "${{ github.token }}" }
+      - name: Simulate
+        run: |
+          mkdir am4 && tar -xzf pkg/model.tar.gz -C am4
+          export USER=runner PBS_JOBID=1.gh
+          cd am4/exec
+          python3 mkrun.py 12 "$SOLS" "$RUNNER_TEMP/run" "$GITHUB_WORKSPACE/prev/restart.tar"
+          python3 "$GITHUB_WORKSPACE/experiments/setup.py" "${{ matrix.mode }}"
+          ./run_local > run.log 2>&1 || { tail -40 run.log; tail -40 "$RUNNER_TEMP"/run/fms_mars_out.*; exit 1; }
+      - name: Check and pack results
+        run: |
+          mkdir out
+          python3 experiments/extract.py "$RUNNER_TEMP/run" "out/${{ matrix.mode }}.npz"
+      - uses: actions/upload-artifact@v4
+        with: { name: "storm-${{ matrix.mode }}", path: out/ }
