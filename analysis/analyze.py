@@ -97,10 +97,11 @@ for s in feed["soles"]:
     try:
         date = dt.date.fromisoformat(s["terrestrial_date"])
         rows.append((max(y for y, d0 in starts.items() if d0 <= date), float(s["ls"]),
-                     float(s["pressure"]), float(s["min_gts_temp"]), float(s["max_gts_temp"])))
+                     float(s["pressure"]), float(s["min_gts_temp"]) + 273.15, float(s["max_gts_temp"]) + 273.15))
     except (ValueError, KeyError):
         continue
 obs = np.array(rows)
+say(f"Curiosity feed reaches {max(x['terrestrial_date'] for x in feed['soles'])} (read when this report ran).\n")
 my, ols, op, omin, omax = obs.T
 
 # ---------- storm experiments ----------
