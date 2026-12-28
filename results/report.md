@@ -1,3 +1,5 @@
+Curiosity feed reaches 2026-08-25 (read when this report ran).
+
 # Storm experiments: 300 sols from one starting state
 
 ## Does dust rise into a storm? Global mean dust opacity by season (Ls)
@@ -40,8 +42,8 @@
 | pressure, Curiosity (Pa) | 845 | 873 | 863 | 793 | 733 | 724 | 772 | 849 | 888 | 864 | 830 | 817 |
 | pressure, model x one constant | 844 | 870 | 844 | 777 | 725 | 715 | 769 | 857 | 902 | 878 | 846 | 824 |
 | ground temp, model (K) | 231 | 224 | 219 | 220 | 227 | 236 | 243 | 246 | 244 | 242 | 241 | 238 |
-| ground temp, Curiosity (K) | -41 | -46 | -49 | -48 | -42 | -36 | -31 | -32 | -33 | -34 | -34 | -38 |
+| ground temp, Curiosity (K) | 232 | 227 | 224 | 225 | 231 | 237 | 242 | 242 | 240 | 239 | 239 | 235 |
 
 - Constant applied to pressure: 1.272 (stands for the crater depth the grid smooths away)
 - Pressure error: 176 Pa raw, 11.4 Pa after that constant (Curiosity's own seasonal range 164 Pa)
-- Ground temperature error: 273.0 K raw, mean offset +272.9 K
+- Ground temperature error: 3.7 K raw, mean offset -0.2 K
