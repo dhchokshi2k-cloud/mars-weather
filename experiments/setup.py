@@ -29,6 +29,9 @@ if mode == "my34":
 elif mode == "free":
     swap("Background = T,", "Background = F,")
     swap("interact = F,", "interact = T,")
+    swap("do_inpt_dust_cycle = T,", "do_inpt_dust_cycle = F,")  # otherwise the preset scenario still steers lifting
+    s, n = re.subn(r"radactive_dust_TOG\s*=\s*\d", "radactive_dust_TOG = 1", s)  # airborne dust must act on sunlight
+    assert n >= 1, "radactive_dust_TOG not found"
 else:
     assert mode == "control", f"unknown mode {mode}"
 open("run_local", "w").write(s)
