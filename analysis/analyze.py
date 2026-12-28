@@ -3,8 +3,9 @@
 python3 analysis/analyze.py IN_DIR OUT_DIR
 IN_DIR holds control.npz, my34.npz, free.npz (storm experiments) and part4..6.npz (year 2 of the main run).
 """
+import csv
 import datetime as dt
-import json, sys, urllib.request
+import json, os, sys, urllib.request
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -138,19 +139,58 @@ edges = list(range(0, 361, 30))
 labels = [str(a) for a in edges[:-1]]
 normal = np.isin(my, [32, 33, 35, 36, 37])
 mp, op_ = np.array(bins(y2["ls"], y2["g_ps"], edges)), np.array(bins(ols[normal], op[normal], edges))
-scale = np.nanmean(op_) / np.nanmean(mp)
+# Height correction from MOLA terrain alone: the rover area is at -4.49 km, the model cell around it
+# averages about -1.78 km, and the atmosphere's scale height is about 11.3 km. No rover data used.
+scale = float(np.exp((4.485 - 1.782) / 11.3))
 mT, oT = np.array(bins(y2["ls"], (y2["g_tmin"] + y2["g_tmax"]) / 2, edges)), np.array(bins(ols[normal], ((omin + omax) / 2)[normal], edges))
 say("# Model year 2 against Curiosity (non-storm years), by 30 degrees of Ls\n")
 table(["quantity"] + labels, [
     ["pressure, model (Pa)"] + [f"{v:.0f}" for v in mp],
     ["pressure, Curiosity (Pa)"] + [f"{v:.0f}" for v in op_],
-    ["pressure, model x one constant"] + [f"{v:.0f}" for v in mp * scale],
+    ["pressure, model with terrain correction"] + [f"{v:.0f}" for v in mp * scale],
     ["ground temp, model (K)"] + [f"{v:.0f}" for v in mT],
     ["ground temp, Curiosity (K)"] + [f"{v:.0f}" for v in oT]])
 rmse = lambda a, b: float(np.sqrt(np.nanmean((a - b) ** 2)))
-say(f"- Constant applied to pressure: {scale:.3f} (stands for the crater depth the grid smooths away)")
-say(f"- Pressure error: {rmse(mp, op_):.0f} Pa raw, {rmse(mp*scale, op_):.1f} Pa after that constant (Curiosity's own seasonal range {np.ptp(op_):.0f} Pa)")
+say(f"- Pressure correction factor from terrain alone: {scale:.3f}")
+say(f"- Pressure error: {rmse(mp, op_):.0f} Pa raw, {rmse(mp*scale, op_):.1f} Pa after terrain correction (Curiosity's own seasonal range {np.ptp(op_):.0f} Pa)")
 say(f"- Ground temperature error: {rmse(mT, oT):.1f} K raw, mean offset {np.nanmean(mT-oT):+.1f} K")
+
+# ---------- a locked forecast, written once, scored when newer measurements appear ----------
+def mars_ls(date):
+    """Season angle for an Earth date (Allison and McEwen 2000, without planetary perturbations)."""
+    t = (dt.datetime.combine(date, dt.time(12)) - dt.datetime(2000, 1, 1, 12)).total_seconds() / 86400
+    M = np.radians(19.3871 + 0.52402073 * t)
+    eq = (10.691 + 3e-7 * t) * np.sin(M) + 0.623 * np.sin(2 * M) + 0.050 * np.sin(3 * M) + 0.005 * np.sin(4 * M)
+    return float((270.3871 + 0.524038496 * t + eq) % 360)
+
+
+path = "predictions/gale_outlook.csv"
+if not os.path.exists(path):
+    o = np.argsort(y2["ls"])
+    at = lambda ls, v: float(np.interp(ls, y2["ls"][o], v[o], period=360))
+    with open(path, "w") as f:
+        f.write("earth_date,ls,pressure_pa,ground_min_k,ground_max_k\n")
+        day = dt.date(2026, 8, 26)
+        while day <= dt.date(2027, 12, 31):
+            ls = mars_ls(day)
+            f.write(f"{day},{ls:.1f},{at(ls, y2['g_ps']) * scale:.1f},{at(ls, y2['g_tmin']):.1f},{at(ls, y2['g_tmax']):.1f}\n")
+            day += dt.timedelta(days=1)
+made = {r["earth_date"]: r for r in csv.DictReader(open(path))}
+new = [(made[x["terrestrial_date"]], x) for x in feed["soles"] if x["terrestrial_date"] in made]
+err_p, err_t = [], []
+for p_, x in new:
+    try:
+        err_p.append(float(p_["pressure_pa"]) - float(x["pressure"]))
+        err_t.append((float(p_["ground_min_k"]) + float(p_["ground_max_k"])) / 2 - 273.15
+                     - (float(x["min_gts_temp"]) + float(x["max_gts_temp"])) / 2)
+    except ValueError:
+        continue
+say("\n# Score of the locked forecast (predictions/gale_outlook.csv)")
+if err_p:
+    say(f"{len(err_p)} measured days. Pressure: mean offset {np.mean(err_p):+.1f} Pa, RMSE {np.sqrt(np.mean(np.square(err_p))):.1f}. "
+        f"Ground temperature: mean offset {np.mean(err_t):+.1f} K, RMSE {np.sqrt(np.mean(np.square(err_t))):.1f}.")
+else:
+    say("No measurements yet for the forecast dates.")
 
 fig, ax = plt.subplots(2, 2, figsize=(12, 8))
 for n, r in runs.items():
@@ -163,7 +203,7 @@ ax[0, 0].set_title("Global mean dust opacity")
 ax[0, 1].set_title("Gale daily temperature swing (K)")
 ax[0, 1].set_xlim(105, 280)
 mid = np.arange(15, 360, 30)
-for a, mod, real, title in ((ax[1, 0], mp * scale, op_, "Gale pressure (Pa), model scaled"), (ax[1, 1], mT, oT, "Gale ground temperature (K)")):
+for a, mod, real, title in ((ax[1, 0], mp * scale, op_, "Gale pressure (Pa), terrain corrected"), (ax[1, 1], mT, oT, "Gale ground temperature (K)")):
     a.plot(mid, mod, label="model")
     a.plot(mid, real, "k", label="Curiosity")
     a.set_title(title)
